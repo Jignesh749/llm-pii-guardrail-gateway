@@ -1,4 +1,5 @@
-"""Evaluate detector precision/recall on the labelled corpus, or redact text from stdin."""
+"""Evaluate detector precision/recall on the labelled corpus, run the adversarial
+evasion benchmark, or redact text from stdin."""
 from __future__ import annotations
 
 import argparse
@@ -6,6 +7,9 @@ import json
 import sys
 from collections import defaultdict
 
+from functools import partial
+
+from . import adversarial
 from .detectors import detect
 from .evalset import make_corpus
 from .vault import BlockedError, redact
@@ -32,11 +36,19 @@ def evaluate(n: int = 400) -> dict:
 
 def main(argv=None):
     p = argparse.ArgumentParser(description=__doc__)
-    p.add_argument("command", choices=["eval", "redact"])
+    p.add_argument("command", choices=["eval", "adversarial", "redact"])
     p.add_argument("--n", type=int, default=400)
     a = p.parse_args(argv)
     if a.command == "eval":
         print(json.dumps(evaluate(a.n), indent=2))
+    elif a.command == "adversarial":
+        raw = adversarial.run(partial(detect, normalize=False), a.n)
+        norm = adversarial.run(detect, a.n)
+        print(f"{'perturbation':24s} {'values':>6s} {'leak (raw)':>11s} {'leak (normalized)':>18s}")
+        for k in norm:
+            print(f"{k:24s} {norm[k]['values']:6d} {raw[k]['leak_rate']:11.1%} {norm[k]['leak_rate']:18.1%}")
+        fp = adversarial.benign_false_positives(detect)
+        print(f"\nbenign look-alikes flagged: {fp['flagged']} / {fp['messages']}")
     else:
         try:
             r = redact(sys.stdin.read())
