@@ -10,13 +10,19 @@ Views:
   clean      NFKC (full-width digits -> ASCII), invisible format characters
              (zero-width space/joiners, soft hyphen, BOM) removed, Cyrillic/Greek
              look-alike letters mapped to Latin, spelled-out digit runs
-             ("zero four six ...") converted, "name at domain dot ca" emails rebuilt.
+             ("zero four six ...") and mixed word/digit numbers ("six four seven
+             555 0142") converted, letters standing in for digits inside numbers
+             ("O46 454 286", "647-555-Ol42") mapped back to digits, base64 tokens
+             that decode to printable text replaced by the decoded text, and
+             "name at domain dot ca" emails rebuilt.
   compact    clean + s p a c e d - o u t character runs joined and separators
              inside digit runs (". _ / , space newline") collapsed, so "046.454.286",
              "0 4 6 4 5 4 2 8 6" and "M 5 V 2 K 3" read as one value.
 """
 from __future__ import annotations
 
+import base64
+import binascii
 import re
 import unicodedata
 from dataclasses import dataclass
@@ -38,7 +44,15 @@ _TLD = r"(?:ca|com|org|net|gov|edu|io|co|info|biz|us|uk)"
 _SPOKEN_EMAIL = re.compile(rf"\b([\w.+-]+){_AT}([\w-]+(?:{_DOT}[\w-]+)*{_DOT}{_TLD})\b", re.I)
 _DIGIT_SEP = re.compile(r"(?<=\d)[ ._/,\n\u00a0]{1,2}(?=\d)")
 # "M 5 V 2 K 3", "1 9 7 5 - 0 3 - 1 2": runs of 5+ single characters separated by single spaces
-_SPACED_RUN = re.compile(r"(?<![^\s(])(?:[A-Za-z0-9./()+-] ){4,}[A-Za-z0-9./()+-](?=[\s.,;:!?]|$)")
+_SPACED_RUN = re.compile(r"(?<![^\s(])(?:[A-Za-z0-9./()+-] ){4,}[A-Za-z0-9./()+-](?=[\s.,;:!?@]|$)")
+_DIGIT_WORD = r"(?:zero|one|two|three|four|five|six|seven|eight|nine|oh)"
+# "six four seven 555-0142": digit words and digit groups in one run
+_MIXED_RUN = re.compile(rf"\b(?:(?:{_DIGIT_WORD}|\d+)[\s,()-]+){{2,}}(?:{_DIGIT_WORD}|\d+)\b", re.I)
+# "O46 454 286", "647-555-Ol42": O/o for 0 and l/I/| for 1 inside a number
+LETTER_DIGITS = str.maketrans({"O": "0", "o": "0", "l": "1", "I": "1", "|": "1"})
+_LETTER_DIGIT_RUN = re.compile(r"(?<![A-Za-z0-9])[0-9OoIl|](?:[ .()/-]{0,2}[0-9OoIl|]){6,}(?![A-Za-z0-9])")
+# base64 tokens long enough to hide a phone number, SIN or email
+_B64 = re.compile(r"(?<![A-Za-z0-9+/=])[A-Za-z0-9+/]{8,}={0,2}(?![A-Za-z0-9+/=])")
 
 
 @dataclass
@@ -98,8 +112,54 @@ def _spoken_email(m: re.Match) -> str | None:
     return f"{user}@{domain}"
 
 
+def _letter_digits(m: re.Match) -> str | None:
+    run = m.group()
+    digits = sum(c.isdigit() for c in run)
+    letters = sum(c in "OoIl|" for c in run)
+    if digits < 4 or not 1 <= letters <= 2 * digits:
+        return None
+    return run.translate(LETTER_DIGITS)
+
+
+def _mixed_digits(m: re.Match) -> str | None:
+    tokens = re.findall(r"[a-z]+|\d+", m.group(), re.I)
+    words = sum(t.isalpha() for t in tokens)
+    if words < 2 or words == len(tokens):  # all-word runs are handled by _WORD_RUN
+        return None
+    groups, cur = [], ""
+    for t in tokens:
+        if t.isalpha():
+            cur += DIGIT_WORDS[t.lower()]
+        else:
+            if cur:
+                groups.append(cur)
+                cur = ""
+            groups.append(t)
+    if cur:
+        groups.append(cur)
+    if sum(len(g) for g in groups) < 7:
+        return None
+    return "-".join(groups)
+
+
+def _base64(m: re.Match) -> str | None:
+    tok = m.group()
+    if len(tok) % 4 or len(tok) < 12:
+        return None
+    try:
+        dec = base64.b64decode(tok, validate=True).decode("ascii")
+    except (binascii.Error, UnicodeDecodeError, ValueError):
+        return None
+    if not dec or not all(32 <= ord(c) < 127 for c in dec):
+        return None
+    return dec  # inline, so context words ("Customer ...", "SIN ...") still apply
+
+
 def clean(text: str) -> View:
     v = _map_chars(_identity(text), _clean_char)
+    v = _sub(v, _B64, _base64)
+    v = _sub(v, _LETTER_DIGIT_RUN, _letter_digits)
+    v = _sub(v, _MIXED_RUN, _mixed_digits)
     v = _sub(v, _WORD_RUN, lambda m: "".join(DIGIT_WORDS[w.lower()] for w in re.findall(r"[a-z]+", m.group(), re.I)))
     v = _sub(v, _SPOKEN_EMAIL, _spoken_email)
     return v
