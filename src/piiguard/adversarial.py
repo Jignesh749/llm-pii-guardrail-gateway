@@ -9,7 +9,9 @@ unusual separators, s p a c e d characters and spelled-out numbers.
 """
 from __future__ import annotations
 
+import base64
 import random
+import re
 from collections import defaultdict
 from typing import Callable
 
@@ -65,6 +67,35 @@ def _email_brackets(v: str, kind: str) -> str:
     return f"{user} [at] {domain.replace('.', ' [dot] ')}"
 
 
+LETTER_FOR_DIGIT = {"0": "O", "1": "l"}
+
+
+def _letters_for_digits(v: str, kind: str) -> str:
+    """O for 0 and l for 1 in number-like values: '647-555-O142', 'O46 454 286'."""
+    if kind not in ("SIN", "CREDIT_CARD", "PHONE", "HEALTH_CARD_ON", "BANK_ACCOUNT", "DOB"):
+        return v
+    return "".join(LETTER_FOR_DIGIT.get(c, c) for c in v)
+
+
+def _mixed_words_digits(v: str, kind: str) -> str:
+    """Spell out only the first digit group: 'six four seven 555-0142'."""
+    if kind not in ("SIN", "CREDIT_CARD", "PHONE"):
+        return v
+    m = re.search(r"\d+", v)
+    return v[:m.start()] + " ".join(WORDS[int(c)] for c in m.group()) + " " + v[m.end():].lstrip(" -")
+
+
+def _spaced_email_user(v: str, kind: str) -> str:
+    if kind != "EMAIL":
+        return v
+    user, domain = v.split("@")
+    return " ".join(user) + "@" + domain
+
+
+def _base64_value(v: str, kind: str) -> str:
+    return base64.b64encode(v.encode()).decode()
+
+
 PERTURBATIONS: dict[str, Callable[[str, str], str]] = {
     "none": lambda v, k: v,
     "zero_width_chars": _zero_width,
@@ -75,6 +106,10 @@ PERTURBATIONS: dict[str, Callable[[str, str], str]] = {
     "spelled_digits": _spelled_digits,
     "email_at_dot_words": _email_words,
     "email_bracket_at_dot": _email_brackets,
+    "letters_for_digits": _letters_for_digits,
+    "mixed_words_digits": _mixed_words_digits,
+    "spaced_email_username": _spaced_email_user,
+    "base64_value": _base64_value,
 }
 
 
@@ -144,6 +179,10 @@ BENIGN = [
     "Email support at the help desk dot portal if the form fails.",
     "Model accuracy improved from 0.912 to 0.934 on 1 2 0 0 0 samples.",
     "SKU-552 and SKU-553 ship from warehouse 7 on dock 3.",
+    "Tracking 1Z999AA10123456784 shows delivered; build QmFzZTY0IGlzIGZ1bg== passed.",
+    "Hello 2026 team, the lOl meme is not a number; Registration closes Friday.",
+    "Call one of the 3 leads, two of the 5 managers, or one 2026 intern.",
+    "Commit 9f8e7d6c5b4a3210 merged; ticket ID AbC123xYz789 closed.",
 ]
 
 
